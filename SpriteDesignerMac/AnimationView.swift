@@ -13,13 +13,13 @@ struct AnimationView: View {
                     .font(.system(.caption2, design: .monospaced)).tracking(1)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("Drag sprites from the strip above into an animation.")
+                Text("Drag actors from the strip above into an animation.")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
 
             if store.animations.isEmpty {
-                Text("No animations yet. Click “+ Add animation”, then drag sprites in.")
+                Text("No animations yet. Click “+ Add animation”, then drag actors in.")
                     .font(.system(.callout, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 12)
@@ -39,6 +39,65 @@ struct AnimationView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: 920, alignment: .leading)
+    }
+}
+
+// MARK: - Actor drag source
+//
+// Shown as the top strip on the Animation tab (replacing the sprite strip), so
+// actors can be dragged straight into an animation's frame list.
+
+struct ActorStripView: View {
+    @EnvironmentObject var store: SpriteStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("ACTORS")
+                    .font(.system(.caption2, design: .monospaced)).tracking(1)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(store.actors.count) actor\(store.actors.count == 1 ? "" : "s")")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+
+            if store.actors.isEmpty {
+                Text("No actors yet — build them in the Actors tab, then drag them into an animation.")
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(Array(store.actors.enumerated()), id: \.element.id) { idx, actor in
+                            VStack(spacing: 4) {
+                                ActorCanvas(parts: store.resolvedParts(of: actor))
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Palette.border, lineWidth: 1))
+                                Text(actor.name)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .lineLimit(1).truncationMode(.tail)
+                                    .frame(maxWidth: 60)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(6)
+                            .frame(width: 72)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.tileBG))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.border, lineWidth: 1))
+                            .help("Drag into an animation below to add a frame")
+                            .onDrag { NSItemProvider(object: "actor:\(idx)" as NSString) }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Palette.panel))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.border, lineWidth: 1))
+        .frame(maxWidth: 920)
     }
 }
 
@@ -113,13 +172,13 @@ private struct AnimPreview: View {
                 let tick = Int(context.date.timeIntervalSinceReferenceDate * 60)
                 let pos = tick % total
                 var acc = 0
-                var spriteID = frames[0].spriteID
+                var actorID = frames[0].actorID
                 for f in frames {
                     acc += f.count
-                    if pos < acc { spriteID = f.spriteID; break }
+                    if pos < acc { actorID = f.actorID; break }
                 }
-                if let s = store.sprite(id: spriteID) {
-                    drawSpritePixels(s.pixels, ctx, size)
+                if let actor = store.actor(id: actorID) {
+                    drawActor(store.resolvedParts(of: actor), ctx, size)
                 }
             }
         }
@@ -151,7 +210,7 @@ private struct FramesRow: View {
                 )
 
             if frames.isEmpty {
-                Text("Drag sprites here")
+                Text("Drag actors here")
                     .font(.system(.callout, design: .monospaced))
                     .foregroundStyle(.secondary)
             } else {
@@ -178,6 +237,7 @@ private struct FrameView: View {
     let animIndex: Int
     let frameIndex: Int
     @State private var hovering = false
+    @State private var dropTargeted = false
 
     static let countFormatter: NumberFormatter = {
         let f = NumberFormatter()
@@ -198,15 +258,15 @@ private struct FrameView: View {
 
     @ViewBuilder
     private func frameContent(_ frame: AnimFrame) -> some View {
-        let sprite = store.sprite(id: frame.spriteID)
+        let actor = store.actor(id: frame.actorID)
 
         VStack(spacing: 5) {
-            SpriteCanvas(pixels: sprite?.pixels ?? [UInt8](repeating: 0, count: pixelCount))
+            ActorCanvas(parts: actor.map { store.resolvedParts(of: $0) } ?? [])
                 .frame(width: 48, height: 48)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(Palette.border, lineWidth: 1))
 
-            Text(sprite?.name ?? "?")
+            Text(actor?.name ?? "?")
                 .font(.system(.caption2, design: .monospaced))
                 .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: 56)
@@ -238,10 +298,19 @@ private struct FrameView: View {
                 .help("Remove frame")
             }
         }
+        // Insertion indicator: a bar in the leading gap shows the frame will land here.
+        .overlay(alignment: .leading) {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.accentColor)
+                    .frame(width: 3)
+                    .offset(x: -5.5)
+            }
+        }
         .onHover { hovering = $0 }
         .onDrag { NSItemProvider(object: "frame:\(animIndex):\(frameIndex)" as NSString) }
         .onDrop(of: [.text], delegate: FrameDropDelegate(
-            store: store, animIndex: animIndex, insertIndex: frameIndex, targeted: nil))
+            store: store, animIndex: animIndex, insertIndex: frameIndex, targeted: $dropTargeted))
     }
 }
 
@@ -277,9 +346,9 @@ private struct FrameDropDelegate: DropDelegate {
 private func applyFrameDrop(_ payload: String, store: SpriteStore, animIndex ai: Int, insert: Int) {
     let parts = payload.split(separator: ":").map(String.init)
     switch parts.first {
-    case "sprite":
-        if parts.count == 2, let si = Int(parts[1]) {
-            store.addFrame(toAnim: ai, spriteIndex: si, at: insert)
+    case "actor":
+        if parts.count == 2, let ci = Int(parts[1]) {
+            store.addFrame(toAnim: ai, actorIndex: ci, at: insert)
         }
     case "frame":
         if parts.count == 3, let fa = Int(parts[1]), let ff = Int(parts[2]) {

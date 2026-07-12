@@ -25,11 +25,15 @@ enum Palette {
 
 // MARK: - Shared drawing helpers (used by the editor, thumbnails and previews)
 
-/// Fill `size` with a two-tone checkerboard to represent transparency.
+/// Fill `size` with a two-tone checkerboard to represent transparency. `squares`
+/// sets the square size relative to the width; rows are tiled to fill the height
+/// so non-square (e.g. 8×16) areas are fully covered.
 func drawChecker(_ ctx: GraphicsContext, _ size: CGSize, squares: Int) {
-    let s = size.width / CGFloat(squares)
-    for gy in 0..<squares {
-        for gx in 0..<squares {
+    let s = size.width / CGFloat(max(1, squares))
+    let cols = squares
+    let rows = Int(ceil(size.height / s))
+    for gy in 0..<rows {
+        for gx in 0..<cols {
             let col = (gx + gy) % 2 == 0 ? Palette.checkerA : Palette.checkerB
             ctx.fill(Path(CGRect(x: CGFloat(gx) * s, y: CGFloat(gy) * s,
                                  width: s + 0.5, height: s + 0.5)), with: .color(col))
@@ -37,31 +41,97 @@ func drawChecker(_ ctx: GraphicsContext, _ size: CGSize, squares: Int) {
     }
 }
 
-/// Draw the opaque pixels of a 16×16 sprite (transparent pixels left untouched).
-func drawSpritePixels(_ pixels: [UInt8], _ ctx: GraphicsContext, _ size: CGSize) {
-    let cw = size.width / CGFloat(spriteW)
-    let ch = size.height / CGFloat(spriteH)
-    for y in 0..<spriteH {
+/// Draw the opaque pixels of a sprite (transparent pixels left untouched). The
+/// grid is `spriteW` wide; height is derived from the pixel count. `cellSize`
+/// forces a fixed pixel size (used to composite parts of an actor at the same
+/// scale); when nil the drawing fills `size`.
+func drawSpritePixels(_ pixels: [UInt8], _ ctx: GraphicsContext, _ size: CGSize,
+                      origin: CGPoint = .zero, cellSize: CGSize? = nil) {
+    guard !pixels.isEmpty else { return }
+    let h = pixels.count / spriteW
+    guard h > 0 else { return }
+    let cw = cellSize?.width  ?? size.width / CGFloat(spriteW)
+    let ch = cellSize?.height ?? size.height / CGFloat(h)
+    for y in 0..<h {
         for x in 0..<spriteW {
             let v = Int(pixels[y * spriteW + x])
             guard v != 0, let col = Palette.color(v) else { continue }
-            ctx.fill(Path(CGRect(x: CGFloat(x) * cw, y: CGFloat(y) * ch,
+            ctx.fill(Path(CGRect(x: origin.x + CGFloat(x) * cw, y: origin.y + CGFloat(y) * ch,
                                  width: cw + 0.5, height: ch + 0.5)), with: .color(col))
         }
     }
 }
 
-/// A reusable view that renders a sprite (checker + pixels). Used for thumbnails
-/// and previews in later steps.
+/// A reusable view that renders a single sprite (checker + pixels), preserving
+/// the sprite's aspect ratio so 8×16 sprites aren't squished in square frames.
 struct SpriteCanvas: View {
     let pixels: [UInt8]
     var checkerSquares: Int = 8
+
+    private var aspect: CGFloat {
+        let h = max(1, pixels.count / spriteW)
+        return CGFloat(spriteW) / CGFloat(h)
+    }
 
     var body: some View {
         Canvas { ctx, size in
             drawChecker(ctx, size, squares: checkerSquares)
             drawSpritePixels(pixels, ctx, size)
         }
+        .aspectRatio(aspect, contentMode: .fit)
+    }
+}
+
+// MARK: - Actor rendering
+
+/// One resolved part of an actor: its sprite pixels and pixel offset.
+struct ActorPartPixels {
+    let pixels: [UInt8]
+    let dx: Int
+    let dy: Int
+}
+
+/// Bounding box (in sprite pixels) that contains every part of an actor.
+/// Returns at least an 8×8 area so an empty actor still renders a tile.
+func actorBounds(_ parts: [ActorPartPixels]) -> (w: Int, h: Int) {
+    var w = spriteW, h = 8
+    for p in parts {
+        w = max(w, p.dx + spriteW)
+        h = max(h, p.dy + p.pixels.count / spriteW)
+    }
+    return (w, h)
+}
+
+/// Composite an actor's parts into `size`, preserving aspect and centering. Uses
+/// one square cell so parts line up regardless of the frame's aspect ratio.
+func drawActor(_ parts: [ActorPartPixels], _ ctx: GraphicsContext, _ size: CGSize) {
+    let (bw, bh) = actorBounds(parts)
+    let cell = min(size.width / CGFloat(bw), size.height / CGFloat(bh))
+    let ox = (size.width  - cell * CGFloat(bw)) / 2
+    let oy = (size.height - cell * CGFloat(bh)) / 2
+    let sq = CGSize(width: cell, height: cell)
+    for p in parts {
+        let origin = CGPoint(x: ox + CGFloat(p.dx) * cell, y: oy + CGFloat(p.dy) * cell)
+        drawSpritePixels(p.pixels, ctx, size, origin: origin, cellSize: sq)
+    }
+}
+
+/// Renders an actor: checker background then each part composited at its offset.
+struct ActorCanvas: View {
+    let parts: [ActorPartPixels]
+    var checkerSquares: Int = 8
+
+    var body: some View {
+        Canvas { ctx, size in
+            drawChecker(ctx, size, squares: checkerSquares)
+            drawActor(parts, ctx, size)
+        }
+        .aspectRatio(aspect, contentMode: .fit)
+    }
+
+    private var aspect: CGFloat {
+        let (bw, bh) = actorBounds(parts)
+        return CGFloat(bw) / CGFloat(bh)
     }
 }
 

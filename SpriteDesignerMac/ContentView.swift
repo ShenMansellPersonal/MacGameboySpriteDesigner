@@ -2,6 +2,7 @@ import SwiftUI
 
 enum EditorTab: String, CaseIterable, Identifiable {
     case edit = "Edit"
+    case actors = "Actors"
     case animation = "Animation"
     var id: String { rawValue }
 }
@@ -10,25 +11,42 @@ struct ContentView: View {
     @EnvironmentObject var store: SpriteStore
     @State private var tab: EditorTab = .edit
 
+    private var sizeBinding: Binding<SpriteSize> {
+        Binding(get: { store.spriteSize }, set: { store.setSpriteSize($0) })
+    }
+
     var body: some View {
         VStack(spacing: 16) {
-            VStack(spacing: 2) {
+            VStack(spacing: 6) {
                 Text("2BPP SPRITE DESIGNER")
                     .font(.system(.title3, design: .monospaced).weight(.semibold))
-                Text("16 × 16 · 4 colors · 2 bits per pixel")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Text("8 × \(store.spriteSize.height) · 4 colors · 2 bits per pixel")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Picker("", selection: sizeBinding) {
+                        ForEach(SpriteSize.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 140)
+                }
             }
 
-            // Sprite strip stays visible in both tabs — it's the drag source.
-            SpriteStripView()
+            // Top strip is the drag source: actors on the Animation tab (drag into
+            // an animation), sprites elsewhere (edit / build actors).
+            if tab == .animation {
+                ActorStripView()
+            } else {
+                SpriteStripView()
+            }
 
             Picker("", selection: $tab) {
                 ForEach(EditorTab.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 320)
+            .frame(maxWidth: 360)
 
             switch tab {
             case .edit:
@@ -37,6 +55,8 @@ struct ContentView: View {
                     PaletteView()
                     ControlsView()
                 }
+            case .actors:
+                ScrollView { ActorsView() }
             case .animation:
                 ScrollView { AnimationView() }
             }

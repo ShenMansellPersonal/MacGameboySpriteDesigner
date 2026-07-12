@@ -11,9 +11,23 @@ extension Collection {
 
 // MARK: - Constants
 
-let spriteW = 16
-let spriteH = 16
-let pixelCount = spriteW * spriteH   // 256
+/// Sprites are always 8 pixels wide (a Game Boy tile column). Height is chosen
+/// per file via `SpriteSize`; derive a sprite's height from its pixel count.
+let spriteW = 8
+
+/// File-level sprite size. Width is fixed at 8; height is 8 or 16 — mirroring
+/// the Game Boy's global 8×8 / 8×16 OBJ-size flag.
+enum SpriteSize: Int, CaseIterable, Identifiable {
+    case s8x8 = 8
+    case s8x16 = 16
+
+    var id: Int { rawValue }
+    var height: Int { rawValue }
+    var pixelCount: Int { spriteW * height }
+    var label: String { "8×\(height)" }
+    /// Tiles emitted per sprite on export (one 8×8 tile per 8 rows).
+    var tileCount: Int { height / 8 }
+}
 
 /// Palette indices stored per pixel (2 bits per pixel -> 0...3).
 /// 0 = transparent, 1 = white, 2 = grey, 3 = black.
@@ -28,11 +42,14 @@ let paletteNames = ["transparent", "white", "grey", "black"]
 final class Sprite: Identifiable {
     let id = UUID()
     var name: String
-    var pixels: [UInt8]   // count == pixelCount, each value 0...3
+    var pixels: [UInt8]   // count == spriteW * height, each value 0...3
 
-    init(name: String, pixels: [UInt8]? = nil) {
+    /// Height is derived from the pixel count since width is fixed at 8.
+    var height: Int { pixels.count / spriteW }
+
+    init(name: String, pixels: [UInt8]? = nil, size: SpriteSize = .s8x16) {
         self.name = name
-        self.pixels = pixels ?? [UInt8](repeating: 0, count: pixelCount)
+        self.pixels = pixels ?? [UInt8](repeating: 0, count: size.pixelCount)
     }
 
     func copy(named newName: String) -> Sprite {
@@ -40,10 +57,32 @@ final class Sprite: Identifiable {
     }
 }
 
-struct AnimFrame: Identifiable {
+/// One placed sprite within an actor: a sprite reference plus a pixel offset
+/// from the actor's top-left corner.
+struct ActorPart: Identifiable {
     let id = UUID()
     var spriteID: UUID
-    var count: Int   // frames shown @ 60 fps, 1...255
+    var dx: Int
+    var dy: Int
+}
+
+/// A composite of several sprites at fixed offsets — e.g. a 16×16 character
+/// built from two 8×16 sprites at (0,0) and (8,0). Animations reference actors.
+final class Actor: Identifiable {
+    let id = UUID()
+    var name: String
+    var parts: [ActorPart]
+
+    init(name: String, parts: [ActorPart] = []) {
+        self.name = name
+        self.parts = parts
+    }
+}
+
+struct AnimFrame: Identifiable {
+    let id = UUID()
+    var actorID: UUID
+    var count: Int   // frames shown @ 60 fps, 1...255 (one byte)
 }
 
 final class Animation: Identifiable {

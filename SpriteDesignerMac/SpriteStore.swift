@@ -7,8 +7,11 @@ import UniformTypeIdentifiers
 /// through the store, which calls `objectWillChange` so SwiftUI re-renders.
 final class SpriteStore: ObservableObject {
     @Published var sprites: [Sprite]
+    @Published var actors: [Actor] = []
     @Published var animations: [Animation] = []
+    @Published var spriteSize: SpriteSize = .s8x16
     @Published var activeIndex: Int = 0
+    @Published var activeActorIndex: Int = 0
     @Published var currentColor: UInt8 = 3   // black
     @Published var status: String = ""
     @Published var sheetName: String = "spritesheet"
@@ -16,7 +19,7 @@ final class SpriteStore: ObservableObject {
     private var flashToken = 0
 
     init() {
-        sprites = [Sprite(name: "sprite_0")]
+        sprites = [Sprite(name: "sprite_0", size: .s8x16)]
     }
 
     var active: Sprite { sprites[activeIndex] }
@@ -24,7 +27,7 @@ final class SpriteStore: ObservableObject {
     // MARK: Painting
 
     func setPixel(_ index: Int, _ value: UInt8) {
-        guard index >= 0, index < pixelCount else { return }
+        guard index >= 0, index < spriteSize.pixelCount else { return }
         guard active.pixels[index] != value else { return }
         objectWillChange.send()
         active.pixels[index] = value
@@ -37,17 +40,18 @@ final class SpriteStore: ObservableObject {
         active.pixels = transform(active.pixels)
     }
 
-    func clear() { mutatePixels { _ in [UInt8](repeating: 0, count: pixelCount) } }
+    func clear() { mutatePixels { _ in [UInt8](repeating: 0, count: spriteSize.pixelCount) } }
 
     func fill() {
         let c = currentColor
-        mutatePixels { _ in [UInt8](repeating: c, count: pixelCount) }
+        mutatePixels { _ in [UInt8](repeating: c, count: spriteSize.pixelCount) }
     }
 
     func flipHorizontal() {
+        let h = spriteSize.height
         mutatePixels { p in
             var np = p
-            for y in 0..<spriteH {
+            for y in 0..<h {
                 for x in 0..<spriteW { np[y * spriteW + x] = p[y * spriteW + (spriteW - 1 - x)] }
             }
             return np
@@ -55,10 +59,11 @@ final class SpriteStore: ObservableObject {
     }
 
     func flipVertical() {
+        let h = spriteSize.height
         mutatePixels { p in
             var np = p
-            for y in 0..<spriteH {
-                for x in 0..<spriteW { np[y * spriteW + x] = p[(spriteH - 1 - y) * spriteW + x] }
+            for y in 0..<h {
+                for x in 0..<spriteW { np[y * spriteW + x] = p[(h - 1 - y) * spriteW + x] }
             }
             return np
         }
@@ -67,18 +72,38 @@ final class SpriteStore: ObservableObject {
     /// Shift all pixels by (dx, dy). Pixels pushed off an edge are dropped; the
     /// new edge comes in transparent.
     func shift(dx: Int, dy: Int) {
+        let h = spriteSize.height
         mutatePixels { p in
-            var np = [UInt8](repeating: 0, count: pixelCount)
-            for y in 0..<spriteH {
+            var np = [UInt8](repeating: 0, count: spriteSize.pixelCount)
+            for y in 0..<h {
                 for x in 0..<spriteW {
                     let nx = x + dx, ny = y + dy
-                    if nx >= 0, nx < spriteW, ny >= 0, ny < spriteH {
+                    if nx >= 0, nx < spriteW, ny >= 0, ny < h {
                         np[ny * spriteW + nx] = p[y * spriteW + x]
                     }
                 }
             }
             return np
         }
+    }
+
+    // MARK: Sprite size
+
+    /// Change the file-level sprite size, resizing every sprite: growing pads new
+    /// bottom rows with transparent pixels, shrinking crops them off.
+    func setSpriteSize(_ newSize: SpriteSize) {
+        guard newSize != spriteSize else { return }
+        objectWillChange.send()
+        let target = newSize.pixelCount
+        for sprite in sprites {
+            if sprite.pixels.count < target {
+                sprite.pixels.append(contentsOf: [UInt8](repeating: 0, count: target - sprite.pixels.count))
+            } else if sprite.pixels.count > target {
+                sprite.pixels.removeLast(sprite.pixels.count - target)
+            }
+        }
+        spriteSize = newSize
+        flash("Sprite size set to \(newSize.label)")
     }
 
     // MARK: Sprite sheet operations
@@ -89,7 +114,7 @@ final class SpriteStore: ObservableObject {
     }
 
     func addSprite() {
-        sprites.append(Sprite(name: "sprite_\(sprites.count)"))
+        sprites.append(Sprite(name: "sprite_\(sprites.count)", size: spriteSize))
         activeIndex = sprites.count - 1
     }
 
@@ -102,14 +127,16 @@ final class SpriteStore: ObservableObject {
     func deleteSprite(at index: Int) {
         guard index >= 0, index < sprites.count else { return }
         if sprites.count == 1 {
-            sprites = [Sprite(name: "sprite_0")]
+            sprites = [Sprite(name: "sprite_0", size: spriteSize)]
             activeIndex = 0
+            pruneActors()
             pruneAnimations()
             return
         }
         sprites.remove(at: index)
         if activeIndex >= sprites.count { activeIndex = sprites.count - 1 }
         else if index < activeIndex { activeIndex -= 1 }
+        pruneActors()
         pruneAnimations()
     }
 
@@ -128,11 +155,74 @@ final class SpriteStore: ObservableObject {
         active.name = clean
     }
 
+    // MARK: Actors
+
+    private var actorSeq = 0
+
+    func sprite(id: UUID) -> Sprite? { sprites.first { $0.id == id } }
+    func actor(id: UUID) -> Actor? { actors.first { $0.id == id } }
+
+    /// Resolve an actor's parts to drawable pixels + offsets (skips dangling refs).
+    func resolvedParts(of actor: Actor) -> [ActorPartPixels] {
+        actor.parts.compactMap { part in
+            guard let s = sprite(id: part.spriteID) else { return nil }
+            return ActorPartPixels(pixels: s.pixels, dx: part.dx, dy: part.dy)
+        }
+    }
+
+    func addActor() {
+        actors.append(Actor(name: "actor_\(actorSeq)"))
+        actorSeq += 1
+        activeActorIndex = actors.count - 1
+    }
+
+    func deleteActor(at index: Int) {
+        guard index >= 0, index < actors.count else { return }
+        actors.remove(at: index)
+        if activeActorIndex >= actors.count { activeActorIndex = max(0, actors.count - 1) }
+        pruneAnimations()
+    }
+
+    func renameActor(at index: Int, _ raw: String) {
+        guard index >= 0, index < actors.count else { return }
+        objectWillChange.send()
+        actors[index].name = CName.sanitize(raw)
+    }
+
+    /// Place a sprite into an actor as a new part. Offsets default to stacking
+    /// the part to the right of the actor's current width.
+    func addPart(toActor ai: Int, spriteIndex si: Int) {
+        guard ai >= 0, ai < actors.count, si >= 0, si < sprites.count else { return }
+        objectWillChange.send()
+        let existing = resolvedParts(of: actors[ai])
+        let dx = existing.isEmpty ? 0 : actorBounds(existing).w
+        actors[ai].parts.append(ActorPart(spriteID: sprites[si].id, dx: dx, dy: 0))
+    }
+
+    func removePart(actor ai: Int, part pi: Int) {
+        guard ai >= 0, ai < actors.count, pi >= 0, pi < actors[ai].parts.count else { return }
+        objectWillChange.send()
+        actors[ai].parts.remove(at: pi)
+    }
+
+    func setPartOffset(actor ai: Int, part pi: Int, dx: Int, dy: Int) {
+        guard ai >= 0, ai < actors.count, pi >= 0, pi < actors[ai].parts.count else { return }
+        objectWillChange.send()
+        actors[ai].parts[pi].dx = dx
+        actors[ai].parts[pi].dy = dy
+    }
+
+    /// Drop parts that reference sprites no longer in the sheet.
+    func pruneActors() {
+        let ids = Set(sprites.map { $0.id })
+        for actor in actors {
+            actor.parts.removeAll { !ids.contains($0.spriteID) }
+        }
+    }
+
     // MARK: Animations
 
     private var animSeq = 0
-
-    func sprite(id: UUID) -> Sprite? { sprites.first { $0.id == id } }
 
     func addAnimation() {
         animations.append(Animation(name: "anim_\(animSeq)"))
@@ -150,10 +240,10 @@ final class SpriteStore: ObservableObject {
         animations[index].name = CName.sanitize(raw)
     }
 
-    func addFrame(toAnim ai: Int, spriteIndex si: Int, at insert: Int) {
-        guard ai >= 0, ai < animations.count, si >= 0, si < sprites.count else { return }
+    func addFrame(toAnim ai: Int, actorIndex ci: Int, at insert: Int) {
+        guard ai >= 0, ai < animations.count, ci >= 0, ci < actors.count else { return }
         objectWillChange.send()
-        let frame = AnimFrame(spriteID: sprites[si].id, count: 8)
+        let frame = AnimFrame(actorID: actors[ci].id, count: 8)
         let dest = max(0, min(animations[ai].frames.count, insert))
         animations[ai].frames.insert(frame, at: dest)
     }
@@ -183,10 +273,14 @@ final class SpriteStore: ObservableObject {
 
     // MARK: Whole-sheet replace & status
 
-    func replaceSheet(sprites newSprites: [Sprite], animations newAnimations: [Animation]) {
-        sprites = newSprites.isEmpty ? [Sprite(name: "sprite_0")] : newSprites
+    func replaceSheet(sprites newSprites: [Sprite], actors newActors: [Actor],
+                      animations newAnimations: [Animation], size: SpriteSize) {
+        spriteSize = size
+        sprites = newSprites.isEmpty ? [Sprite(name: "sprite_0", size: size)] : newSprites
+        actors = newActors
         animations = newAnimations
         activeIndex = 0
+        activeActorIndex = 0
     }
 
     // MARK: File operations (driven from the File menu)
@@ -198,7 +292,8 @@ final class SpriteStore: ObservableObject {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let data = try SpriteSheetIO.encode(sprites: sprites, animations: animations)
+            let data = try SpriteSheetIO.encode(sprites: sprites, actors: actors,
+                                                animations: animations, size: spriteSize)
             try data.write(to: url)
             sheetName = url.deletingPathExtension().lastPathComponent
             flash("Saved \(url.lastPathComponent)")
@@ -215,10 +310,11 @@ final class SpriteStore: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try Data(contentsOf: url)
-            let (loadedSprites, loadedAnimations) = try SpriteSheetIO.decode(data)
-            replaceSheet(sprites: loadedSprites, animations: loadedAnimations)
+            let loaded = try SpriteSheetIO.decode(data)
+            replaceSheet(sprites: loaded.sprites, actors: loaded.actors,
+                         animations: loaded.animations, size: loaded.size)
             sheetName = url.deletingPathExtension().lastPathComponent
-            flash("Loaded \(loadedSprites.count) sprite\(loadedSprites.count == 1 ? "" : "s"), \(loadedAnimations.count) anim")
+            flash("Loaded \(loaded.sprites.count) sprite\(loaded.sprites.count == 1 ? "" : "s"), \(loaded.actors.count) actor\(loaded.actors.count == 1 ? "" : "s"), \(loaded.animations.count) anim")
         } catch {
             flash("Load failed: \(error.localizedDescription)")
         }
@@ -234,7 +330,8 @@ final class SpriteStore: ObservableObject {
 
         let base = cURL.deletingPathExtension().lastPathComponent
         let hURL = cURL.deletingPathExtension().appendingPathExtension("h")
-        let (c, h) = GB.exportC(sprites: sprites, animations: animations, base: base)
+        let (c, h) = GB.exportC(sprites: sprites, actors: actors, animations: animations,
+                                size: spriteSize, base: base)
         do {
             try c.write(to: cURL, atomically: true, encoding: .utf8)
             try h.write(to: hURL, atomically: true, encoding: .utf8)
@@ -261,11 +358,11 @@ final class SpriteStore: ObservableObject {
         }
     }
 
-    /// Drop animation frames that point at sprites no longer in the sheet.
+    /// Drop animation frames that point at actors no longer in the sheet.
     func pruneAnimations() {
-        let ids = Set(sprites.map { $0.id })
+        let ids = Set(actors.map { $0.id })
         for anim in animations {
-            anim.frames.removeAll { !ids.contains($0.spriteID) }
+            anim.frames.removeAll { !ids.contains($0.actorID) }
         }
     }
 }
